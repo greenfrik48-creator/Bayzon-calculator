@@ -1,0 +1,6 @@
+{
+  "name": "bayzon-calculator",
+  "private": true,
+  "engines": { "node": ">=22.12.0" },
+  "dependencies": { "@netlify/blobs": "^11.1.15" }
+}
