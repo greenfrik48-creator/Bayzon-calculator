@@ -1,0 +1,1393 @@
+<!DOCTYPE html>
+<!--
+  BAYZON CALCULATOR
+  Stage 7: home page; Pinduoduo/Taobao, Alibaba and large order calculators
+  Saved copies of each stage: checkpoints/
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f4faee">
+<title>Bayzon Calculator</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script crossorigin src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"></script>
+<script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"></script>
+<script crossorigin src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js" integrity="sha384-toVdrLSMaw7Y55MowcKqkmFL/Ek6Sky62NOk0b5sDDZBu2wcoPyyQUt9unDVjXhL"></script>
+<style>
+  body {
+    min-height: 100vh;
+    color: #12291c;
+    background:
+      radial-gradient(48rem 36rem at 0% 0%, #c9efcf 0%, transparent 70%),
+      radial-gradient(44rem 34rem at 100% 12%, #fdeea3 0%, transparent 70%),
+      radial-gradient(50rem 36rem at 60% 100%, #d5f2d0 0%, transparent 70%),
+      #fbfdf8;
+    background-attachment: fixed;
+  }
+  .glass {
+    background: rgba(255, 255, 255, .72);
+    border: 1px solid rgba(20, 83, 45, .2);
+    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
+  }
+  .glass-yellow { background: rgba(254, 243, 180, .72); border-color: rgba(161, 98, 7, .35); }
+  dialog::backdrop { background: rgba(10, 40, 24, .35); }
+  dialog.drawer { margin: 0 0 0 auto; height: 100dvh; max-height: none; width: min(26rem, 100vw); max-width: none; }
+  :focus-visible { outline: 3px solid #15803d; outline-offset: 2px; }
+</style>
+</head>
+<body class="font-sans antialiased">
+<div id="root"><p style="padding:2rem;font-family:sans-serif">Loading the calculator. If this message stays, check your internet connection and reload.</p></div>
+
+<script>
+/* ========== 1. CONFIG ========== */
+const TARGET_MARGIN = 30;          // percent
+const SUPERBUY_FIXED_CNY = 11;          // Superbuy's fixed yuan, added once per calculation on every platform
+const ALIBABA_FEE_PERCENT = 3;     // Alibaba transaction fee, on price x quantity only
+const STANBIC_FEE_PERCENT = 5;     // bank charge on each Alibaba dollar total
+const ALIBABA_SHIP_USD = [3, 6];   // Alibaba shipping fee choices, in dollars
+
+// Home page buttons, top to bottom.
+const PLATFORMS = [
+  { id: "pinduoduo", label: "Pinduoduo and Taobao", color: "bg-[#E02E24] hover:bg-[#c4241b]" },
+  { id: "alibaba", label: "Alibaba", color: "bg-[#c2410c] hover:bg-[#9a3412]" },
+  { id: "large", label: "Large order calculator", color: "bg-blue-700 hover:bg-blue-800" },
+];
+
+// USD to TZS has no default: freight stays blocked until an admin sets it.
+const DEFAULT_RATES = { cnyToTzs: 450, usdToTzs: null, airUsdPerKg: 15, seaElectrical: 450, seaNonElectrical: 400, woodenCasingTzs: 30000, vatPercent: 18 };
+
+const RATE_FIELDS = [
+  { key: "cnyToTzs", label: "CNY to TZS", unit: "TZS per ¥1" },
+  { key: "usdToTzs", label: "USD to TZS", unit: "TZS per $1" },
+  { key: "airUsdPerKg", label: "Air freight", unit: "USD per kg" },
+  { key: "seaElectrical", label: "Sea freight, electrical / electronic", unit: "USD per CBM" },
+  { key: "seaNonElectrical", label: "Sea freight, non-electrical", unit: "USD per CBM" },
+  { key: "woodenCasingTzs", label: "Wooden casing (sea only)", unit: "TZS per order" },
+  { key: "vatPercent", label: "VAT", unit: "percent" },
+];
+
+const EMPTY_INPUTS = { unitPriceCny: "", quantity: "", shipping: "air", weightKg: "", cbm: "", cargo: "nonElectrical", woodenCasing: false, profitTzs: "", addVat: false, itemName: "" };
+// Alibaba has its own dollar price and fee choice. No shipping fee is preselected.
+const EMPTY_ALIBABA_INPUTS = { ...EMPTY_INPUTS, unitPriceUsd: "", alibabaShipUsd: null };
+
+/* ========== 2. CALCULATION (no UI code here) ========== */
+// Returns null for blank or invalid text, so "missing" is never treated as 0.
+function toNumber(text) {
+  const clean = String(text ?? "").replace(/,/g, "").trim();
+  if (clean === "" || clean === ".") return null;
+  const n = Number(clean);
+  return Number.isFinite(n) ? n : null;
+}
+
+const positive = (n) => n !== null && n > 0;
+
+// Dollar side of an Alibaba order, before conversion to shillings.
+function alibabaDollars(inputs) {
+  const price = toNumber(inputs.unitPriceUsd);
+  const qty = toNumber(inputs.quantity);
+  const items = positive(price) && positive(qty) ? price * qty : null;
+  const fee = items === null ? null : items * ALIBABA_FEE_PERCENT / 100;
+  const shipping = inputs.alibabaShipUsd;
+  const beforeBank = items !== null && shipping ? items + fee + shipping : null;
+  const bankFee = beforeBank === null ? null : beforeBank * STANBIC_FEE_PERCENT / 100;
+  const total = beforeBank === null ? null : beforeBank + bankFee;
+  return { items, fee, shipping, bankFee, total };
+}
+
+function calculate(platformId, inputs, rates) {
+  const isAlibaba = platformId === "alibaba";
+  const price = toNumber(isAlibaba ? inputs.unitPriceUsd : inputs.unitPriceCny);
+  const qty = toNumber(inputs.quantity);
+  const isAir = inputs.shipping === "air";
+  const size = toNumber(isAir ? inputs.weightKg : inputs.cbm);
+  const freightUsdRate = isAir
+    ? rates.airUsdPerKg
+    : inputs.cargo === "electrical" ? rates.seaElectrical : rates.seaNonElectrical;
+
+  const missing = [];
+  if (!positive(price)) missing.push("unit price");
+  if (!positive(qty)) missing.push("quantity");
+  if (isAlibaba && !inputs.alibabaShipUsd) missing.push("Alibaba shipping fee");
+  if (!positive(size)) missing.push(isAir ? "weight" : "CBM");
+
+  const usd = isAlibaba ? alibabaDollars(inputs) : null;
+  let goods = null;
+  if (isAlibaba) {
+    if (usd.total !== null && positive(rates.usdToTzs)) goods = usd.total * rates.usdToTzs + SUPERBUY_FIXED_CNY * rates.cnyToTzs;
+  } else if (positive(price) && positive(qty)) {
+    goods = (price * qty + SUPERBUY_FIXED_CNY) * rates.cnyToTzs;
+  }
+  // Wooden casing is a flat TZS amount, sea only, counted inside Import Charges.
+  const casing = !isAir && inputs.woodenCasing ? rates.woodenCasingTzs : 0;
+  const freight = positive(size) && positive(rates.usdToTzs)
+    ? size * freightUsdRate * rates.usdToTzs + casing
+    : null;
+  const totalBeforeProfit = goods !== null && freight !== null ? goods + freight : null;
+
+  const profitEntered = toNumber(inputs.profitTzs);
+  const profit = profitEntered ?? 0;
+  // Optional VAT goes on last, on top of goods, import charges and profit.
+  const beforeVat = totalBeforeProfit === null ? null : totalBeforeProfit + profit;
+  const vat = beforeVat !== null && inputs.addVat ? Math.round(beforeVat * rates.vatPercent / 100) : 0;
+  const finalTotal = beforeVat === null ? null : beforeVat + vat;
+  const marginPercent = totalBeforeProfit > 0 ? (profit / totalBeforeProfit) * 100 : 0;
+  const suggestedProfit = totalBeforeProfit === null ? null : Math.round(totalBeforeProfit * TARGET_MARGIN / 100);
+
+  return { usd, goods, freight, casing, freightUsdRate, totalBeforeProfit, profit, profitEntered, vat, finalTotal, marginPercent, suggestedProfit, missing };
+}
+
+// On target when the badge reads 30.00%, or when profit is the nearest whole shilling to 30%.
+function marginStatus(totalBeforeProfit, profit, marginPercent) {
+  const exactProfit = totalBeforeProfit * TARGET_MARGIN / 100;
+  if (marginPercent.toFixed(2) === TARGET_MARGIN.toFixed(2) || Math.abs(profit - exactProfit) <= 0.5) return "target";
+  return marginPercent > TARGET_MARGIN ? "above" : "below";
+}
+
+/* ========== 3. FORMATTING ========== */
+const whole = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const upTo4 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
+const tzs = (n) => (n === null ? "—" : "TZS " + whole.format(n));
+const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const dollars = (n) => (n === null ? "—" : money.format(n));
+
+// The customer message, in Swahili. *stars* show as bold in WhatsApp.
+const QUOTE_NOTE = "*Note:* Gharama inaweza badilika baada ya muda";
+const DURATION = { air: "Inafika ndani ya siku 8", sea: "Inafika ndani ya siku 45" };
+
+function quoteBlock(name, quantity, total, shipping) {
+  const qty = toNumber(quantity);
+  return [
+    `*Name:* ${name}`.trim(),
+    `*Pcs:* ${whole.format(qty)}`,
+    "",
+    `💰 *Bei ya pc zote:* ${tzs(Math.round(total))}`,
+    "*Inamaana,*",
+    `*bei ya pc moja:* ${tzs(Math.round(total / qty))}`,
+    "",
+    `🚚*Duration:* ${DURATION[shipping]}`,
+  ].join("\n");
+}
+
+const quoteText = (inputs, result) =>
+  quoteBlock(inputs.itemName.trim(), inputs.quantity, result.finalTotal, inputs.shipping) + "\n\n" + QUOTE_NOTE;
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Older browsers and pages opened without https
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch {}
+    area.remove();
+    return ok;
+  }
+}
+
+/* ========== 4. STORAGE (this browser only) ========== */
+// The keys keep the old "bazon" spelling on purpose: renaming them would lose saved rates and the PIN.
+const KEYS = { rates: "bazon.rates", inputs: { pinduoduo: "bazon.inputs.pinduoduo.v3", alibaba: "bazon.inputs.alibaba" }, order: "bazon.largeOrder", customer: "bazon.customerName", pin: "bazon.adminPin" };
+
+function load(key, fallback) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    return fallback && typeof fallback === "object" ? { ...fallback, ...saved } : saved ?? fallback;
+  } catch { return fallback; }
+}
+function save(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
+}
+
+/* ========== 5. SHARED UI ========== */
+const html = htm.bind(React.createElement);
+const { useState, useEffect, useRef } = React;
+
+const BTN = "min-h-[44px] rounded-xl px-4 font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ";
+const BTN_GREEN = BTN + "bg-green-700 text-white hover:bg-green-800";
+const BTN_PLAIN = BTN + "border border-green-900/25 bg-white/80 text-green-950 hover:bg-white";
+const INPUT = "h-12 w-full min-w-0 rounded-xl border border-green-900/30 bg-white/90 px-3 text-lg tabular-nums placeholder:text-green-950/40";
+
+// Commas are thousands separators. They appear when the field loses focus.
+function NumberField({ label, unit, value, onChange, decimals = true, placeholder = "0", note, bare, prefix }) {
+  const [focused, setFocused] = useState(false);
+  const [whole_, fraction] = String(value).split(".");
+  const grouped = whole_.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction !== undefined ? "." + fraction : "");
+  const handle = (e) => {
+    const next = e.target.value.replace(/[,\s]/g, "");
+    if ((decimals ? /^\d*\.?\d*$/ : /^\d*$/).test(next)) onChange(next);
+  };
+  const box = html`
+    <input className=${prefix ? INPUT + " pl-8" : INPUT} type="text" inputMode=${decimals ? "decimal" : "numeric"} autoComplete="off" aria-label=${bare ? label : undefined}
+      placeholder=${placeholder} value=${focused ? value : grouped}
+      onFocus=${() => setFocused(true)} onBlur=${() => setFocused(false)} onChange=${handle} />`;
+  // A currency sign sits inside the box, just before the number.
+  const input = !prefix ? box : html`
+    <span className="relative block">
+      <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-semibold text-green-950/80">${prefix}</span>
+      ${box}
+    </span>`;
+  if (bare) return input;
+  return html`
+    <label className="block">
+      <span className="mb-1.5 flex items-baseline justify-between gap-2 text-sm font-medium">
+        <span>${label}</span><span className="shrink-0 text-green-950/70">${unit}</span>
+      </span>
+      ${input}
+      ${note && html`<span className="mt-1 block text-xs text-gray-600">${note}</span>`}
+    </label>`;
+}
+
+function Segmented({ legend, value, options, onChange }) {
+  return html`
+    <fieldset>
+      <legend className="mb-1.5 text-sm font-medium">${legend}</legend>
+      <div className="grid grid-cols-2 gap-1 rounded-xl border border-green-900/25 bg-white/60 p-1">
+        ${options.map((o) => html`
+          <button key=${o.value} type="button" aria-pressed=${value === o.value} onClick=${() => onChange(o.value)}
+            className=${"min-h-[44px] rounded-lg px-2 font-semibold transition-colors " +
+              (value === o.value ? "bg-green-700 text-white" : "text-green-950 hover:bg-white")}>${o.label}</button>`)}
+      </div>
+    </fieldset>`;
+}
+
+/* ========== 6. HEADER AND HOME PAGE ========== */
+function AdminButton({ onClick }) {
+  return html`
+    <button type="button" onClick=${onClick} aria-label="Rates and admin" title="Rates and admin"
+      className="glass grid h-11 w-11 place-items-center justify-self-end rounded-xl hover:bg-white">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+        <path d="M4 7h9M19 7h1M4 17h1M11 17h9" /><circle cx="16" cy="7" r="3" /><circle cx="8" cy="17" r="3" />
+      </svg>
+    </button>`;
+}
+
+function Header({ platform, onNavigate, onOpenAdmin }) {
+  return html`
+    <header className="mb-6 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+      ${platform
+        ? html`<button type="button" onClick=${() => onNavigate("")}
+            className="glass min-h-[44px] justify-self-start whitespace-nowrap rounded-xl px-3 font-semibold hover:bg-white">← Home</button>`
+        : html`<span />`}
+      ${platform
+        ? html`<h1 className=${platform.color.split(" ")[0] + " rounded-xl px-3 py-2.5 text-center text-sm font-bold text-white sm:px-7 sm:text-base"}>${platform.label}</h1>`
+        : html`<span />`}
+      <${AdminButton} onClick=${onOpenAdmin} />
+    </header>`;
+}
+
+function Home({ onNavigate }) {
+  return html`
+    <div className="mx-auto max-w-sm text-center">
+      <h1 className="text-3xl font-bold">Bayzon Calculator</h1>
+      <p className="mt-2 text-green-950/70">Choose a platform</p>
+      <nav aria-label="Platforms" className="glass mt-6 grid gap-3 rounded-2xl p-4">
+        ${PLATFORMS.map((p) => html`
+          <button key=${p.id} type="button" onClick=${() => onNavigate(p.id)}
+            className=${"min-h-[64px] rounded-xl text-xl font-bold text-white " + p.color}>${p.label}</button>`)}
+      </nav>
+    </div>`;
+}
+
+/* ========== 7. FINDER CALCULATOR ========== */
+function ActiveRates({ rates }) {
+  return html`
+    <section aria-label="Active rates, read only" className="glass mb-4 rounded-2xl px-4 py-3">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-5">
+        ${[
+          ["¥1", rates.cnyToTzs, "TZS "],
+          ["$1", rates.usdToTzs, "TZS "],
+          ["Air per kg", rates.airUsdPerKg, "$"],
+          ["Sea, electrical", rates.seaElectrical, "$"],
+          ["Sea, non-electrical", rates.seaNonElectrical, "$"],
+        ].map(([label, value, prefix]) => html`
+          <div key=${label}>
+            <dt className="text-green-950/70">${label}</dt>
+            <dd className="font-semibold tabular-nums">${value ? prefix + upTo4.format(value) : "Not set"}</dd>
+          </div>`)}
+      </dl>
+    </section>`;
+}
+
+const MARGIN_STYLES = {
+  above: ["Above 30%", "bg-green-700 text-white"],
+  target: ["30% Target", "bg-green-100 text-green-900 border border-green-700"],
+  below: ["Below 30%", "bg-red-700 text-white"],
+};
+
+function MarginBadge({ result }) {
+  if (result.totalBeforeProfit === null) return null;
+  const [text, style] = MARGIN_STYLES[marginStatus(result.totalBeforeProfit, result.profit, result.marginPercent)];
+  return html`<p role="status" className=${"rounded-lg px-3 py-1.5 text-sm font-semibold tabular-nums " + style}>${text} · ${result.marginPercent.toFixed(2)}%</p>`;
+}
+
+function Calculator({ platformId, rates }) {
+  const isAlibaba = platformId === "alibaba";
+  const emptyInputs = isAlibaba ? EMPTY_ALIBABA_INPUTS : EMPTY_INPUTS;
+  const storageKey = KEYS.inputs[platformId];
+  const [inputs, setInputs] = useState(() => load(storageKey, emptyInputs));
+  const [copyState, setCopyState] = useState("");
+  useEffect(() => { save(storageKey, inputs); }, [inputs]);
+
+  const set = (key) => (value) => { setCopyState(""); setInputs((old) => ({ ...old, [key]: value })); };
+  const r = calculate(platformId, inputs, rates);
+  const isAir = inputs.shipping === "air";
+  const ready = r.finalTotal !== null && r.profitEntered !== null;
+
+  let hint = "";
+  if (!rates.usdToTzs) hint = "An admin needs to set the USD to TZS rate before the total can be calculated.";
+  else if (r.missing.length) hint = "Still needed: " + r.missing.join(", ") + ".";
+  else if (r.profitEntered === null) hint = "Enter your profit to copy the quote.";
+
+  const copy = async () => setCopyState((await copyText(quoteText(inputs, r))) ? "Copied" : "Copy failed");
+
+  const rows = [
+    ["Goods Subtotal", r.goods],
+    ["Import Charges", r.freight],
+    ["Total Before Profit", r.totalBeforeProfit],
+    ["Profit", r.profitEntered],
+    ...(inputs.addVat ? [[`VAT (${upTo4.format(rates.vatPercent)}%)`, r.totalBeforeProfit === null ? null : r.vat]] : []),
+  ];
+
+  return html`
+    <${ActiveRates} rates=${rates} />
+    <div className="grid items-start gap-4 md:grid-cols-[1.35fr_1fr]">
+      <div className="grid min-w-0 gap-4">
+        <section aria-label="Product and shipping" className="glass grid gap-4 rounded-2xl p-4 sm:p-5">
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-medium">Item name</span>
+            <input className=${INPUT} type="text" autoComplete="off" placeholder="Item name" value=${inputs.itemName}
+              onChange=${(e) => set("itemName")(e.target.value)} />
+          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            ${isAlibaba
+              ? html`<${NumberField} key="usd" prefix="$" label="Unit price" unit="USD ($)" value=${inputs.unitPriceUsd} onChange=${set("unitPriceUsd")}
+                  note="Price in dollars for just one item" />`
+              : html`<${NumberField} key="cny" prefix="¥" label="Unit price" unit="CNY (¥)" value=${inputs.unitPriceCny} onChange=${set("unitPriceCny")}
+              note=${html`Price in Yuan for just one item<span className="block">For Taobao, check the end total price.</span>`} />`}
+            <${NumberField} label="Quantity" unit="pieces" decimals=${false} value=${inputs.quantity} onChange=${set("quantity")} />
+          </div>
+          ${isAlibaba && html`
+            <${Segmented} legend="Alibaba shipping fee" value=${inputs.alibabaShipUsd} onChange=${set("alibabaShipUsd")}
+              options=${ALIBABA_SHIP_USD.map((n) => ({ value: n, label: `$${n}` }))} />
+            <dl aria-label="Alibaba cost in dollars" className="grid gap-1 rounded-xl border border-green-900/25 bg-white/60 px-3 py-2 text-sm tabular-nums">
+              ${[
+                ["Items (price × quantity)", r.usd.items],
+                [`Alibaba ${ALIBABA_FEE_PERCENT}% transaction fee`, r.usd.fee],
+                ["Alibaba shipping fee", r.usd.shipping],
+                [`Stanbic Bank ${STANBIC_FEE_PERCENT}% transaction fee`, r.usd.bankFee],
+                ["Total in dollars", r.usd.total],
+              ].map(([label, value]) => html`
+                <div key=${label} className="flex flex-wrap justify-between gap-x-3 last:border-t last:border-green-900/20 last:pt-1 last:font-semibold">
+                  <dt>${label}</dt><dd>${dollars(value)}</dd>
+                </div>`)}
+            </dl>`}
+          <${Segmented} legend="Shipping method" value=${inputs.shipping} onChange=${set("shipping")}
+            options=${[{ value: "air", label: "✈️ Air" }, { value: "sea", label: "🚢 Sea" }]} />
+          ${isAir
+            ? html`<${NumberField} key="kg" label="Weight" unit="kg" value=${inputs.weightKg} onChange=${set("weightKg")}
+                note="Total weight of all the pieces. For 5 pieces, enter the weight of all 5 together." />`
+            : html`
+              <${NumberField} key="cbm" label="Volume" unit="CBM" value=${inputs.cbm} onChange=${set("cbm")}
+                note="Total volume of all the pieces. For 5 pieces, enter the volume of all 5 together." />
+              <${Segmented} key="cargo" legend="Cargo type" value=${inputs.cargo} onChange=${set("cargo")}
+                options=${[
+                  { value: "nonElectrical", label: `Non-Electrical $${upTo4.format(rates.seaNonElectrical)}` },
+                  { value: "electrical", label: `Electrical $${upTo4.format(rates.seaElectrical)}` },
+                ]} />
+              <label key="casing" className="flex min-h-[44px] cursor-pointer items-center gap-3 rounded-xl border border-green-900/25 bg-white/60 px-3 py-2">
+                <input type="checkbox" className="h-5 w-5 shrink-0 accent-green-700" checked=${inputs.woodenCasing}
+                  onChange=${(e) => set("woodenCasing")(e.target.checked)} />
+                <span className="flex-1 text-sm font-medium">Wooden casing</span>
+                <span className="text-sm font-semibold tabular-nums">+ ${tzs(rates.woodenCasingTzs)}</span>
+              </label>`}
+        </section>
+
+        <section aria-label="Total before profit" className="glass glass-yellow rounded-2xl p-4 sm:p-5">
+          <h2 className="font-semibold">Total Before Profit</h2>
+          <p className="mt-1 break-words text-3xl font-bold tabular-nums sm:text-4xl">${tzs(r.totalBeforeProfit)}</p>
+          <p className="mt-2 text-sm text-yellow-950/80">Goods include a fixed ¥${SUPERBUY_FIXED_CNY} for Superbuy.</p>
+        </section>
+
+        <section aria-label="Profit" className="glass grid gap-3 rounded-2xl p-4 sm:p-5">
+          <${NumberField} label="Profit amount" unit="TZS" decimals=${false} value=${inputs.profitTzs} onChange=${set("profitTzs")} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <${MarginBadge} result=${r} />
+            <button type="button" className=${BTN_PLAIN} disabled=${r.suggestedProfit === null}
+              onClick=${() => set("profitTzs")(String(r.suggestedProfit))}>Set 30% suggested</button>
+          </div>
+        </section>
+      </div>
+
+      <section aria-label="Quote" className="glass rounded-2xl p-4 sm:p-5 md:sticky md:top-4">
+        <dl className="divide-y divide-green-900/15">
+          ${rows.map(([label, value]) => html`
+            <div key=${label} className="flex flex-wrap justify-between gap-x-3 py-2.5">
+              <dt>${label}${label === "Goods Subtotal" && isAlibaba && r.goods !== null
+                ? html`<span className="block text-xs text-gray-600">includes ¥${SUPERBUY_FIXED_CNY} Superbuy fee ${tzs(SUPERBUY_FIXED_CNY * rates.cnyToTzs)}</span>` : null}${label === "Import Charges" && r.casing > 0 && r.freight !== null
+                ? html`<span className="block text-xs text-gray-600">includes wooden casing ${tzs(r.casing)}</span>` : null}</dt><dd className="font-semibold tabular-nums">${tzs(value)}</dd>
+            </div>`)}
+        </dl>
+        <label className="mt-2 flex min-h-[44px] cursor-pointer items-center gap-3 rounded-xl border border-green-900/25 bg-white/60 px-3 py-2">
+          <input type="checkbox" className="h-5 w-5 shrink-0 accent-green-700" checked=${inputs.addVat}
+            onChange=${(e) => set("addVat")(e.target.checked)} />
+          <span className="flex-1 text-sm font-medium">Add VAT</span>
+          <span className="text-sm font-semibold tabular-nums">${upTo4.format(rates.vatPercent)}%</span>
+        </label>
+        <div className="mt-3 rounded-xl bg-green-800 p-4 text-white">
+          <h2 className="font-semibold text-yellow-200">Final Quote</h2>
+          <p className="mt-1 break-words text-3xl font-bold tabular-nums">${tzs(r.finalTotal)}</p>
+        </div>
+        ${hint && html`<p className="mt-3 text-sm text-green-950/80">${hint}</p>`}
+        <div className="mt-4 grid grid-cols-[1fr_auto] gap-2">
+          <button type="button" className=${BTN_GREEN} disabled=${!ready} onClick=${copy}>
+            <span aria-live="polite">${copyState || "Copy Quote"}</span>
+          </button>
+          <button type="button" className=${BTN_PLAIN}
+            onClick=${() => { setInputs(emptyInputs); setCopyState(""); }}>Reset</button>
+        </div>
+      </section>
+    </div>`;
+}
+
+/* ========== 7B. LARGE ORDER SHEET ==========
+   One row per item. Every row goes through calculate(), the same function the
+   single calculators use, once for air and once for sea. */
+const ROW_PLATFORMS = [
+  { id: "pinduoduo", label: "Pinduoduo" },
+  { id: "taobao", label: "Taobao" },
+  { id: "alibaba", label: "Alibaba" },
+];
+const IMAGE_SLOTS = [["photo", "Item image"], ["option1", "Option screenshot 1"], ["option2", "Option screenshot 2"]];
+
+const newRow = () => ({
+  ...EMPTY_ALIBABA_INPUTS, unitPriceCny: "",
+  id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+  name: "", platform: "pinduoduo", link: "", profitPerItem: "",
+});
+
+// Orders saved before profit was entered per item held one profit total per row.
+function upgradeRow(saved) {
+  const row = { ...newRow(), ...saved };
+  const total = toNumber(row.profitTzs);
+  const qty = toNumber(row.quantity);
+  if (!row.profitPerItem && total !== null && qty > 0) row.profitPerItem = String(Number((total / qty).toFixed(2)));
+  if (row.profitPerItem) row.profitTzs = "";
+  return row;
+}
+
+function loadRows() {
+  const saved = load(KEYS.order, null);
+  return Array.isArray(saved) && saved.length ? saved.map(upgradeRow) : [newRow(), newRow(), newRow()];
+}
+
+function calculateRow(row, rates) {
+  const formula = row.platform === "alibaba" ? "alibaba" : "pinduoduo"; // Taobao uses the Pinduoduo formula
+  const each = toNumber(row.profitPerItem);
+  const qty = toNumber(row.quantity);
+  const profitTzs = each !== null && qty > 0 ? String(Math.round(each * qty)) : "";
+  const air = calculate(formula, { ...row, profitTzs, shipping: "air" }, rates);
+  const sea = calculate(formula, { ...row, profitTzs, shipping: "sea" }, rates);
+  const wanted = row.shipping === "sea" ? "sea" : "air";
+  const totals = { air: air.finalTotal, sea: sea.finalTotal };
+  const other = wanted === "air" ? "sea" : "air";
+  const shipping = totals[wanted] === null && totals[other] !== null ? other : wanted;
+  const chosen = shipping === "sea" ? sea : air;
+  // Per item figures: the goods cost (with its fees) shared across the pieces, before import charges.
+  const priceEach = chosen.goods !== null && qty > 0 ? chosen.goods / qty : null;
+  const sellEach = priceEach !== null && each !== null ? priceEach + each : null;
+  const sellAll = chosen.goods !== null && chosen.profitEntered !== null ? chosen.goods + chosen.profit : null;
+  return { air, sea, chosen, shipping, priceEach, sellEach, sellAll };
+}
+
+const rowStarted = (row) =>
+  Boolean(row.name || row.link || row.unitPriceCny || row.unitPriceUsd || row.quantity || row.weightKg || row.cbm || row.profitPerItem);
+
+// Shared text from the shopping apps often has words around the address. Only web addresses open.
+const webAddress = (text) => String(text).match(/https?:\/\/[^\s"'<>]+/i)?.[0] ?? null;
+
+/* Images are too big for localStorage, so they are kept in IndexedDB. */
+function imageStore(mode, action) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("bayzon", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("images");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction("images", mode);
+      const request = action(tx.objectStore("images"));
+      tx.oncomplete = () => { open.result.close(); resolve(request.result); };
+      tx.onerror = tx.onabort = () => { open.result.close(); reject(tx.error); };
+    };
+  });
+}
+
+// Shrinks a picture so that dozens of screenshots still fit.
+function shrinkImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 1400 / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL("image/jpeg", 0.82));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("not an image")); };
+    img.src = url;
+  });
+}
+
+function ImageCell({ label, src, onFile, onRemove, onView, onHover }) {
+  const pick = useRef(null);
+  return html`
+    <div className="w-24" onMouseEnter=${() => onHover(onFile)} onMouseLeave=${() => onHover(null)}
+      onDragOver=${(e) => e.preventDefault()}
+      onDrop=${(e) => { e.preventDefault(); onFile(e.dataTransfer.files[0]); }}>
+      <input ref=${pick} type="file" accept="image/*" className="hidden"
+        onChange=${(e) => { onFile(e.target.files[0]); e.target.value = ""; }} />
+      ${src
+        ? html`
+          <button type="button" aria-label=${"View " + label} onClick=${onView} className="block h-20 w-24 overflow-hidden rounded-lg border border-green-900/30 bg-white">
+            <img src=${src} alt=${label} className="h-full w-full object-contain" /></button>
+          <button type="button" onClick=${onRemove} className="mt-1 w-full text-xs font-semibold text-red-700 underline">Remove</button>`
+        : html`<button type="button" aria-label=${"Add " + label} onClick=${() => pick.current.click()}
+            className="h-20 w-24 rounded-lg border border-dashed border-green-900/40 bg-white/70 text-xs text-green-950/70 hover:bg-white">+ Add image</button>`}
+    </div>`;
+}
+
+// Two clicks, so one slip does not delete typed work.
+function ConfirmButton({ label, confirmLabel, onConfirm, className }) {
+  const [armed, setArmed] = useState(false);
+  return html`<button type="button" className=${className} onBlur=${() => setArmed(false)}
+    onClick=${() => { if (armed) { setArmed(false); onConfirm(); } else setArmed(true); }}>${armed ? confirmLabel : label}</button>`;
+}
+
+const CELL_SELECT = "h-12 w-full rounded-xl border border-green-900/30 bg-white/90 px-2";
+const COLUMNS = ["Item name", "Item image", "Option screenshot 1", "Option screenshot 2", "Buying link", "Buying on", "Supplier price",
+  "Quantity", "Alibaba shipping fee", "Price per item (TZS)", "Profit per item (TZS)", "Price + profit per item", "Price + profit × quantity",
+  "Profit × quantity", "Weight (kg)", "Volume (CBM)", "Cargo type", "Wooden casing", "VAT",
+  "Total by ✈️ Air", "Total by 🚢 Sea", ""];
+
+// Copies one amount, exactly as it is shown.
+function CopyAmount({ label, amount }) {
+  const [state, setState] = useState("");
+  useEffect(() => { setState(""); }, [amount]);
+  if (amount === null) return null;
+  return html`<button type="button" aria-label=${"Copy " + label}
+    className="mt-1 min-h-[32px] rounded-lg border border-green-900/25 bg-white px-3 text-xs font-semibold text-green-900 hover:bg-green-50"
+    onClick=${async () => setState((await copyText(tzs(amount))) ? "Copied" : "Copy failed")}>${state || "Copy"}</button>`;
+}
+
+// Tap a total to choose it for the order totals and Copy Quote.
+function RowTotal({ label, result, selected, vatOn, onSelect }) {
+  return html`
+    <button type="button" aria-label=${label} aria-pressed=${selected} onClick=${onSelect}
+      className=${"w-44 rounded-lg px-2 py-2 text-left tabular-nums " + (selected ? "bg-green-800 text-white" : "border border-green-900/25 bg-white/70 hover:bg-white")}>
+      <span className="block font-bold">${tzs(result.finalTotal)}</span>
+      <span className="block text-xs opacity-80">import ${tzs(result.freight)}</span>
+      ${vatOn && result.finalTotal !== null && html`<span className="block text-xs opacity-80">includes VAT ${tzs(result.vat)}</span>`}
+      ${selected && result.finalTotal !== null && html`<span className="block text-xs font-semibold text-yellow-200">✓ Chosen</span>`}
+    </button>`;
+}
+
+function LargeOrder({ rates }) {
+  const [rows, setRows] = useState(loadRows);
+  const [images, setImages] = useState({});
+  const [problem, setProblem] = useState("");
+  const [viewing, setViewing] = useState(null);
+  const [copyState, setCopyState] = useState("");
+  const [customer, setCustomer] = useState(() => String(load(KEYS.customer, "")));
+  useEffect(() => { save(KEYS.customer, customer); }, [customer]);
+  const hovered = useRef(null);
+  useEffect(() => { if (!save(KEYS.order, rows)) setProblem("This browser blocked saving. The order will be lost when the page closes."); }, [rows]);
+
+  const imageProblem = () => setProblem("Images could not be saved in this browser. They will be lost when the page closes.");
+  useEffect(() => {
+    const keys = rows.flatMap((row) => IMAGE_SLOTS.map(([slot]) => row.id + ":" + slot));
+    Promise.all(keys.map(async (key) => [key, await imageStore("readonly", (s) => s.get(key))]))
+      .then((found) => setImages((now) => ({ ...Object.fromEntries(found.filter(([, v]) => v)), ...now })))
+      .catch(imageProblem);
+  }, []);
+
+  // Pasting a screenshot fills the image box under the mouse pointer.
+  useEffect(() => {
+    const paste = (e) => {
+      const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+      if (file && hovered.current) { e.preventDefault(); hovered.current(file); }
+    };
+    document.addEventListener("paste", paste);
+    return () => document.removeEventListener("paste", paste);
+  }, []);
+
+  const addImage = (key) => async (file) => {
+    if (!file) return;
+    let data;
+    try { data = await shrinkImage(file); } catch { return setProblem("That file is not a picture this browser can read."); }
+    setImages((now) => ({ ...now, [key]: data }));
+    imageStore("readwrite", (s) => s.put(data, key)).catch(imageProblem);
+  };
+  const removeImage = (key) => {
+    setImages(({ [key]: _, ...rest }) => rest);
+    imageStore("readwrite", (s) => s.delete(key)).catch(imageProblem);
+  };
+
+  const update = (id, patch) => { setCopyState(""); setRows((old) => old.map((row) => (row.id === id ? { ...row, ...patch } : row))); };
+  const dropImages = (row) => IMAGE_SLOTS.forEach(([slot]) => removeImage(row.id + ":" + slot));
+  const removeRow = (row) => { dropImages(row); setCopyState(""); setRows((old) => (old.length > 1 ? old.filter((r) => r.id !== row.id) : [newRow()])); };
+  const clearOrder = () => { setCustomer(""); rows.forEach(dropImages); setCopyState(""); setProblem(""); setRows([newRow(), newRow(), newRow()]); };
+
+  const results = rows.map((row) => calculateRow(row, rates));
+  const started = rows.map((row, i) => ({ row, number: i + 1, ...results[i] })).filter(({ row }) => rowStarted(row));
+  const complete = started.filter(({ chosen }) => chosen.finalTotal !== null);
+  const sum = (pick) => (complete.length ? complete.reduce((total, item) => total + pick(item.chosen), 0) : null);
+  const unfinished = started.filter((item) => !complete.includes(item)).map((item) => item.number);
+  const noProfit = complete.filter(({ chosen }) => chosen.profitEntered === null).map((item) => item.number);
+  const ready = complete.length > 0 && !unfinished.length && !noProfit.length;
+
+  const orderTotals = [
+    ["Goods Subtotal", sum((c) => c.goods)],
+    ["Import Charges", sum((c) => c.freight)],
+    ["Total Before Profit", sum((c) => c.totalBeforeProfit)],
+    ["Profit", sum((c) => c.profit)],
+    ...(sum((c) => c.vat) > 0 ? [[`VAT (${upTo4.format(rates.vatPercent)}%)`, sum((c) => c.vat)]] : []),
+    ["Final Quote", sum((c) => c.finalTotal)],
+  ];
+
+  // One block per item, then the note once. Costs and profit are left out.
+  const copy = async () => {
+    const blocks = complete.map(({ row, chosen, shipping }) =>
+      quoteBlock(row.name, row.quantity, chosen.finalTotal, shipping));
+    setCopyState((await copyText([...blocks, QUOTE_NOTE].join("\n\n"))) ? "Copied" : "Copy failed");
+  };
+
+  const td = "border-b border-green-900/15 px-2 py-3 align-top";
+  const stick = "sticky left-0 z-10 bg-[#fbfdf6] ";
+
+  return html`
+    <${ActiveRates} rates=${rates} />
+    ${!rates.usdToTzs && html`<p className="mb-3 text-sm font-semibold text-red-700">An admin needs to set the USD to TZS rate before totals can be calculated.</p>`}
+    ${problem && html`<p role="alert" className="mb-3 text-sm font-semibold text-red-700">${problem}</p>`}
+    <label className="mb-3 block max-w-md">
+      <span className="text-sm font-semibold">Customer name</span>
+      <input className="mt-1 h-12 w-full rounded-xl border border-green-900/30 bg-white/90 px-3" placeholder="Shown as the heading on exports"
+        maxLength="80" autoComplete="off" value=${customer} onChange=${(e) => setCustomer(e.target.value)} />
+    </label>
+    <p className="mb-2 text-sm text-green-950/80">Scroll sideways to see every column. Tap the air or sea total to choose it. To paste a screenshot, point at an image box and press ⌘V (Ctrl+V on Windows).</p>
+
+    <div className="glass overflow-x-auto rounded-2xl">
+      <table className="border-separate border-spacing-0 text-left text-sm">
+        <thead>
+          <tr>${COLUMNS.map((name, i) => html`<th key=${name} scope="col" className=${"whitespace-nowrap border-b border-green-900/25 px-2 py-3 font-semibold " + (i === 0 ? stick : "")}>${name !== "VAT" ? name : html`
+            <label className="flex items-center gap-2">
+              <input type="checkbox" aria-label="VAT on all rows" className="h-5 w-5 accent-green-700" checked=${rows.every((row) => row.addVat)}
+                onChange=${(e) => { setCopyState(""); setRows((old) => old.map((row) => ({ ...row, addVat: e.target.checked }))); }} />
+              VAT ${upTo4.format(rates.vatPercent)}% (all)
+            </label>`}</th>`)}</tr>
+        </thead>
+        <tbody>
+          ${rows.map((row, i) => {
+            const { air, sea, chosen, shipping, priceEach, sellEach, sellAll } = results[i];
+            const isAlibaba = row.platform === "alibaba";
+            const set = (key) => (value) => update(row.id, { [key]: value });
+            const n = i + 1;
+            return html`
+              <tr key=${row.id} data-row=${n}>
+                <td className=${td + " " + stick}>
+                  <div className="flex w-40 items-center gap-1.5 sm:w-52">
+                    <span className="w-5 shrink-0 text-right font-semibold">${n}</span>
+                    <input aria-label=${"Item name, row " + n} className="h-12 w-full min-w-0 rounded-xl border border-green-900/30 bg-white/90 px-2" placeholder="Item name"
+                      value=${row.name} onChange=${(e) => set("name")(e.target.value)} />
+                  </div>
+                </td>
+                ${IMAGE_SLOTS.map(([slot, label]) => {
+                  const key = row.id + ":" + slot;
+                  return html`<td key=${slot} className=${td}>
+                    <${ImageCell} label=${label + ", row " + n} src=${images[key]} onFile=${addImage(key)}
+                      onRemove=${() => removeImage(key)} onView=${() => setViewing(images[key])} onHover=${(fn) => { hovered.current = fn; }} /></td>`;
+                })}
+                <td className=${td}><div className="w-44">
+                  <input aria-label=${"Buying link, row " + n} className="h-12 w-full min-w-0 rounded-xl border border-green-900/30 bg-white/90 px-2" placeholder="Paste link" autoComplete="off"
+                    value=${row.link} onChange=${(e) => set("link")(e.target.value)} />
+                  ${webAddress(row.link) && html`<a href=${webAddress(row.link)} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-xs font-semibold text-blue-700 underline">Open link ↗</a>`}
+                </div></td>
+                <td className=${td}><div className="w-32">
+                  <select aria-label=${"Buying on, row " + n} className=${CELL_SELECT} value=${row.platform} onChange=${(e) => set("platform")(e.target.value)}>
+                    ${ROW_PLATFORMS.map((p) => html`<option key=${p.id} value=${p.id}>${p.label}</option>`)}
+                  </select></div></td>
+                <td className=${td}><div className="w-28">
+                  ${isAlibaba
+                    ? html`<${NumberField} key="usd" prefix="$" bare label=${"Price in dollars, row " + n} value=${row.unitPriceUsd} onChange=${set("unitPriceUsd")} />`
+                    : html`<${NumberField} key="cny" prefix="¥" bare label=${"Price in yuan, row " + n} value=${row.unitPriceCny} onChange=${set("unitPriceCny")} />`}
+                  <span className="mt-1 block text-xs text-gray-600">${isAlibaba ? "Dollars ($)" : "Yuan (¥)"}</span></div></td>
+                <td className=${td}><div className="w-24"><${NumberField} bare decimals=${false} label=${"Quantity, row " + n} value=${row.quantity} onChange=${set("quantity")} /></div></td>
+                <td className=${td}><div className="w-24">
+                  ${isAlibaba
+                    ? html`<select aria-label=${"Alibaba shipping fee, row " + n} className=${CELL_SELECT} value=${row.alibabaShipUsd ?? ""}
+                        onChange=${(e) => set("alibabaShipUsd")(e.target.value ? Number(e.target.value) : null)}>
+                        <option value="">Choose</option>
+                        ${ALIBABA_SHIP_USD.map((fee) => html`<option key=${fee} value=${fee}>$${fee}</option>`)}
+                      </select>`
+                    : html`<span className="block pt-3 text-gray-500">—</span>`}</div></td>
+                <td className=${td}><div className="w-36 pt-3 tabular-nums">
+                  <div className="font-semibold">${tzs(priceEach)}</div>
+                  <div className="text-xs text-gray-600">includes ¥${SUPERBUY_FIXED_CNY} Superbuy${isAlibaba ? `, ${ALIBABA_FEE_PERCENT}% fee, ${STANBIC_FEE_PERCENT}% bank` : ""}</div></div></td>
+                <td className=${td}><div className="grid w-40 gap-1">
+                  <${NumberField} bare label=${"Profit per item in TZS, row " + n} value=${row.profitPerItem} onChange=${set("profitPerItem")} />
+                  <${MarginBadge} result=${chosen} />
+                  <button type="button" className="text-left text-xs font-semibold text-green-800 underline disabled:opacity-40" disabled=${chosen.suggestedProfit === null}
+                    onClick=${() => set("profitPerItem")(String(Math.round(chosen.suggestedProfit / toNumber(row.quantity))))}>Set 30% suggested</button></div></td>
+                <td className=${td}><div className="w-32 pt-3 text-base font-bold tabular-nums text-green-700">${tzs(sellEach)}</div>
+                  <${CopyAmount} label=${"price plus profit per item, row " + n} amount=${sellEach} /></td>
+                <td className=${td}><div className="w-36 pt-3 text-base font-bold tabular-nums text-green-700">${tzs(sellAll)}</div>
+                  <${CopyAmount} label=${"price plus profit times quantity, row " + n} amount=${sellAll} /></td>
+                <td className=${td}><div className="w-32 pt-3 font-semibold tabular-nums">${tzs(chosen.profitEntered)}</div></td>
+                <td className=${td}><div className="w-24"><${NumberField} bare label=${"Weight in kg, row " + n} value=${row.weightKg} onChange=${set("weightKg")} /></div></td>
+                <td className=${td}><div className="w-24"><${NumberField} bare label=${"Volume in CBM, row " + n} value=${row.cbm} onChange=${set("cbm")} /></div></td>
+                <td className=${td}><div className="w-44">
+                  <select aria-label=${"Cargo type, row " + n} className=${CELL_SELECT} value=${row.cargo} onChange=${(e) => set("cargo")(e.target.value)}>
+                    <option value="nonElectrical">Non-Electrical $${upTo4.format(rates.seaNonElectrical)}</option>
+                    <option value="electrical">Electrical $${upTo4.format(rates.seaElectrical)}</option>
+                  </select><span className="mt-1 block text-xs text-gray-600">Sea only</span></div></td>
+                <td className=${td}>
+                  <label className="flex w-28 items-center gap-2 pt-3">
+                    <input type="checkbox" aria-label=${"Wooden casing, row " + n} className="h-5 w-5 accent-green-700" checked=${row.woodenCasing}
+                      onChange=${(e) => set("woodenCasing")(e.target.checked)} />
+                    <span className="text-xs">+ ${whole.format(rates.woodenCasingTzs)}<br />sea only</span>
+                  </label></td>
+                <td className=${td}>
+                  <label className="flex w-28 items-center gap-2 pt-3">
+                    <input type="checkbox" aria-label=${"Add VAT, row " + n} className="h-5 w-5 accent-green-700" checked=${row.addVat}
+                      onChange=${(e) => set("addVat")(e.target.checked)} />
+                    <span className="text-xs">Add VAT</span>
+                  </label></td>
+                <td className=${td}><${RowTotal} label=${"Total by air, row " + n} result=${air} selected=${shipping === "air"} vatOn=${row.addVat}
+                  onSelect=${() => set("shipping")("air")} />
+                  <div><${CopyAmount} label=${"total by air amount, row " + n} amount=${air.finalTotal} /></div></td>
+                <td className=${td}><${RowTotal} label=${"Total by sea, row " + n} result=${sea} selected=${shipping === "sea"} vatOn=${row.addVat}
+                  onSelect=${() => set("shipping")("sea")} />
+                  <div><${CopyAmount} label=${"total by sea amount, row " + n} amount=${sea.finalTotal} /></div></td>
+                <td className=${td}>
+                  <${ConfirmButton} label="Delete" confirmLabel="Confirm?" onConfirm=${() => removeRow(row)}
+                    className="min-h-[44px] rounded-lg px-2 text-sm font-semibold text-red-700 hover:bg-red-50" /></td>
+              </tr>`;
+          })}
+        </tbody>
+      </table>
+    </div>
+
+    <div className="mt-3 flex flex-wrap gap-2">
+      <button type="button" className=${BTN_GREEN} onClick=${() => setRows((old) => [...old, newRow()])}>+ Add item</button>
+      <button type="button" className=${BTN_PLAIN} onClick=${() => setRows((old) => [...old, ...Array.from({ length: 5 }, newRow)])}>+ Add 5</button>
+      <${ConfirmButton} label="Clear order" confirmLabel="Click again to clear everything" onConfirm=${clearOrder} className=${BTN_PLAIN} />
+    </div>
+
+    <section aria-label="Order totals" className="glass mt-4 max-w-md rounded-2xl p-4 sm:p-5">
+      <h2 className="font-semibold">Order totals (${complete.length} ${complete.length === 1 ? "item" : "items"})</h2>
+      <dl className="mt-1 divide-y divide-green-900/15">
+        ${[
+          ...orderTotals.slice(0, -1),
+        ].map(([label, value]) => html`
+          <div key=${label} className="flex flex-wrap justify-between gap-x-3 py-2"><dt>${label}</dt><dd className="font-semibold tabular-nums">${tzs(value)}</dd></div>`)}
+      </dl>
+      <div className="mt-2 rounded-xl bg-green-800 p-4 text-white">
+        <h3 className="font-semibold text-yellow-200">Final Quote</h3>
+        <p className="mt-1 break-words text-3xl font-bold tabular-nums">${tzs(sum((c) => c.finalTotal))}</p>
+      </div>
+      ${unfinished.length > 0 && html`<p className="mt-3 text-sm font-semibold text-red-700">Not in the total yet, details missing: row ${unfinished.join(", ")}.</p>`}
+      ${noProfit.length > 0 && html`<p className="mt-3 text-sm">Enter profit to copy the quote: row ${noProfit.join(", ")}.</p>`}
+      <button type="button" className=${BTN_GREEN + " mt-3 w-full"} disabled=${!ready} onClick=${copy}>
+        <span aria-live="polite">${copyState || "Copy Quote"}</span></button>
+    </section>
+
+    <${ExportPanel} items=${started} totals=${orderTotals} images=${images} ready=${ready} vatPercent=${rates.vatPercent} customer=${customer.trim()} />
+
+    ${viewing && html`
+      <div role="dialog" aria-label="Image preview" onClick=${() => setViewing(null)} className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4">
+        <img src=${viewing} alt="Full size preview" className="max-h-[85vh] max-w-full rounded-xl bg-white" />
+        <button type="button" autoFocus className=${BTN_PLAIN + " absolute right-4 top-4"}>Close</button>
+      </div>`}`;
+}
+
+/* ========== 7C. EXPORT THE LARGE ORDER ==========
+   One list of columns feeds both the Excel file and the PDF, so they always agree.
+   "customer" leaves out every cost, supplier and profit detail. */
+const amountCell = (value, style = "tzs") => ({ value, style });
+const moneyText = { tzs: (n) => tzs(n), price: (n) => tzs(n), cny: (n) => "¥" + upTo4.format(n), usd: (n) => "$" + upTo4.format(n), plain: (n) => upTo4.format(n) };
+
+function totalText(result, item, method, version) {
+  if (result.finalTotal === null) return "—";
+  const fee = "import " + tzs(result.freight);
+  const lines = [tzs(result.finalTotal), version === "customer" ? `(${fee})` : fee];
+  if (version === "business") {
+    if (item.row.addVat) lines.push("includes VAT " + tzs(result.vat));
+    if (item.shipping === method) lines.push("✓ Chosen");
+  }
+  return lines.join("\n");
+}
+
+function exportColumns(version) {
+  const col = (title, width, cell, part = 2) => ({ title, width, cell, part });
+  const number = col("#", 5, (i) => amountCell(i.number, "plain"), 0);
+  const name = col("Item name", 24, (i) => i.row.name || "—", 0);
+  const picture = ([slot, label]) => ({ title: label, slot, part: 1 }); // PDF only
+  const sell = [
+    col(version === "customer" ? "Price of item/set" : "Price + profit per item", 17, (i) => amountCell(i.sellEach, "price")),
+    col(version === "customer" ? "Price of item/set based on quantity" : "Price + profit × quantity", 19, (i) => amountCell(i.sellAll, "price")),
+  ];
+  const totals = [
+    col("Total by Air", 25, (i) => ({ value: totalText(i.air, i, "air", version), chosen: i.shipping === "air" && i.air.finalTotal !== null })),
+    col("Total by Sea", 25, (i) => ({ value: totalText(i.sea, i, "sea", version), chosen: i.shipping === "sea" && i.sea.finalTotal !== null })),
+  ];
+  if (version === "customer") return [number, name, picture(IMAGE_SLOTS[0]), ...sell, ...totals];
+  const isAlibaba = (i) => i.row.platform === "alibaba";
+  const typed = (text, style = "plain") => amountCell(toNumber(text), style);
+  return [
+    number, name, ...IMAGE_SLOTS.map(picture),
+    col("Buying link", 30, (i) => ({ value: i.row.link || "—", link: webAddress(i.row.link) }), 1),
+    col("Buying on", 12, (i) => ROW_PLATFORMS.find((p) => p.id === i.row.platform)?.label ?? i.row.platform, 1),
+    col("Supplier price", 13, (i) => typed(isAlibaba(i) ? i.row.unitPriceUsd : i.row.unitPriceCny, isAlibaba(i) ? "usd" : "cny"), 1),
+    col("Quantity", 10, (i) => typed(i.row.quantity), 1),
+    col("Alibaba shipping fee", 12, (i) => (isAlibaba(i) ? amountCell(i.row.alibabaShipUsd, "usd") : "—"), 1),
+    col("Price per item (TZS)", 16, (i) => amountCell(i.priceEach), 1),
+    col("Profit per item (TZS)", 16, (i) => typed(i.row.profitPerItem, "tzs"), 1),
+    ...sell,
+    col("Profit × quantity", 16, (i) => amountCell(i.chosen.profitEntered)),
+    col("Weight (kg)", 11, (i) => typed(i.row.weightKg)),
+    col("Volume (CBM)", 12, (i) => typed(i.row.cbm)),
+    col("Cargo type", 15, (i) => (i.row.cargo === "electrical" ? "Electrical" : "Non-Electrical")),
+    col("Wooden casing", 10, (i) => (i.row.woodenCasing ? "Yes" : "No")),
+    col("VAT", 7, (i) => (i.row.addVat ? "Yes" : "No")),
+    ...totals,
+  ];
+}
+
+/* The customer's Excel file keeps import fees in their own columns, with a space either side,
+   and each total is a real Excel sum: price based on quantity + import (+ VAT where ticked). */
+function customerSheetColumns(vatPercent) {
+  const [number, name, , each, all] = exportColumns("customer");
+  const gap = { title: "", width: 4, gap: true, cell: () => "" };
+  const importFee = (method) => (i) => (i[method].finalTotal === null ? "—" : amountCell(i[method].freight));
+  const total = (method, importColumn) => (i, row) => {
+    if (i[method].finalTotal === null) return "—";
+    const sum = `D${row}+${importColumn}${row}`; // D is the price based on quantity
+    return { ...amountCell(i[method].finalTotal), chosen: i.shipping === method, formula: i.row.addVat ? `${sum}+ROUND((${sum})*${vatPercent}/100,0)` : sum };
+  };
+  return [number, name, each, all, gap,
+    { title: "Import by Air", width: 17, cell: importFee("air") },
+    { title: "Import by Sea", width: 17, cell: importFee("sea") }, gap,
+    { title: "Total by Air", width: 19, cell: total("air", "F") },
+    { title: "Total by Sea", width: 19, cell: total("sea", "G") }];
+}
+
+// A cell is either text, or { value, style, link, formula }.
+const asCell = (cell) => (typeof cell === "string" ? { value: cell } : cell);
+const cellText = ({ value, style }) => (value === null || value === undefined ? "—" : typeof value === "number" ? moneyText[style](value) : value);
+
+/* An .xlsx file is a zip of XML files. Written here so no extra library is needed. */
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+
+function zipStored(files) {
+  const bytes = new TextEncoder();
+  const u16 = (n) => [n & 255, (n >>> 8) & 255];
+  const u32 = (n) => [...u16(n), ...u16(n >>> 16)];
+  const parts = [], central = [];
+  let offset = 0;
+  for (const [path, text] of files) {
+    const name = bytes.encode(path), data = bytes.encode(text);
+    let crc = 0xffffffff;
+    for (const b of data) crc = CRC_TABLE[(crc ^ b) & 255] ^ (crc >>> 8);
+    const info = [...u16(20), ...u16(0x800), ...u16(0), ...u16(0), ...u16(0x21),
+      ...u32((crc ^ 0xffffffff) >>> 0), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0)];
+    parts.push(new Uint8Array([...u32(0x04034b50), ...info]), name, data);
+    central.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...info, ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(offset)]), name);
+    offset += 30 + name.length + data.length;
+  }
+  const size = central.reduce((total, part) => total + part.length, 0);
+  const end = new Uint8Array([...u32(0x06054b50), ...u32(0), ...u16(files.length), ...u16(files.length), ...u32(size), ...u32(offset), ...u16(0)]);
+  return new Blob([...parts, ...central, end], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+
+const xml = (text) => String(text).replace(/[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "")
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+const XLSX_STYLES = { head: 1, text: 2, tzs: 3, cny: 4, usd: 5, plain: 6, price: 7, link: 8, label: 9, total: 10, title: 11, chosenTzs: 12, chosenText: 13 };
+
+// The customer's name heads every exported file and is part of its file name.
+const exportHeading = (customer) => customer || "BAYZON";
+const exportSubheading = (version, customer) => [customer && "BAYZON", version === "business" && "Business copy", today(), "Blue = chosen shipping"].filter(Boolean).join(" · ");
+const exportName = (customer, version, ext) => {
+  const name = customer.replace(/[\\/:*?"<>|.\x00-\x1f]+/g, " ").trim().replace(/\s+/g, "-");
+  return `${name || "Bayzon-order"}-${version}-${today()}.${ext}`;
+};
+
+function buildXlsx(version, items, totals, vatPercent, customer) {
+  const columns = version === "customer" ? customerSheetColumns(vatPercent) : exportColumns(version).filter((c) => !c.slot);
+  const letter = (i) => (i < 26 ? "" : String.fromCharCode(64 + Math.floor(i / 26))) + String.fromCharCode(65 + (i % 26));
+  const links = [];
+  const xlsxCell = (at, cell, style) => {
+    const { value, link, formula } = cell;
+    if (cell.chosen) style = typeof value === "number" ? "chosenTzs" : "chosenText";
+    if (formula) return `<c r="${at}" s="${XLSX_STYLES[style ?? cell.style]}"><f>${formula}</f><v>${value}</v></c>`;
+    if (typeof value === "number") return `<c r="${at}" s="${XLSX_STYLES[style ?? cell.style]}"><v>${value}</v></c>`;
+    if (link) links.push([at, link]);
+    return `<c r="${at}" s="${XLSX_STYLES[style ?? (link ? "link" : "text")]}" t="inlineStr"><is><t xml:space="preserve">${xml(value ?? "—")}</t></is></c>`;
+  };
+  const xlsxRow = (n, cells, lines = 1) => `<row r="${n}"${lines > 1 ? ` ht="${lines * 15}" customHeight="1"` : ""}>${cells.join("")}</row>`;
+  const rows = [
+    `<row r="1" ht="24" customHeight="1">${xlsxCell("A1", { value: exportHeading(customer) }, "title")}</row>`,
+    xlsxRow(2, [xlsxCell("A2", { value: exportSubheading(version, customer) }, "plain").replace(/ s="\d+"/, "")]),
+    xlsxRow(3, columns.map((c, i) => (c.gap ? "" : xlsxCell(letter(i) + 3, { value: c.title }, "head")))),
+  ];
+  items.forEach((item, r) => {
+    const cells = columns.map((c) => asCell(c.cell(item, r + 4)));
+    const lines = Math.max(...cells.map(({ value }) => String(value).split("\n").length)); // tall enough for the import fee under each total
+    rows.push(xlsxRow(r + 4, cells.map((cell, i) => (columns[i].gap ? "" : xlsxCell(letter(i) + (r + 4), cell))), lines));
+  });
+  // The customer's total adds up the chosen shipping cell of every row (column I is air, J is sea).
+  if (version === "customer") totals = [["Total cost", items.reduce((sum, i) => sum + i.chosen.finalTotal, 0),
+    items.map((i, r) => (i.shipping === "air" ? "I" : "J") + (r + 4)).join("+")]];
+  (totals ?? []).forEach(([label, value, formula], t) => {
+    const n = items.length + 5 + t;
+    rows.push(xlsxRow(n, [xlsxCell("B" + n, { value: label }, "label"), xlsxCell("C" + n, { value, formula }, "total")]));
+  });
+
+  const ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+  const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const rels = (list) => `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list}</Relationships>`;
+  const type = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
+
+  const sheet = `${head}<worksheet ${ns}><sheetViews><sheetView workbookViewId="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    + `<sheetFormatPr defaultRowHeight="15"/><cols>${columns.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c.width}" customWidth="1"/>`).join("")}</cols>`
+    + `<sheetData>${rows.join("")}</sheetData>`
+    + (links.length ? `<hyperlinks>${links.map(([at], i) => `<hyperlink ref="${at}" r:id="rId${i + 1}"/>`).join("")}</hyperlinks>` : "")
+    + `</worksheet>`;
+
+  const format = (id, font, extra = "") => `<xf numFmtId="${id}" fontId="${font}" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" ${extra}/></xf>`;
+  const styles = `${head}<styleSheet ${ns}>`
+    + `<numFmts count="3"><numFmt numFmtId="164" formatCode="&quot;TZS &quot;#,##0"/><numFmt numFmtId="165" formatCode="&quot;¥&quot;#,##0.00"/><numFmt numFmtId="166" formatCode="&quot;$&quot;#,##0.00"/></numFmts>`
+    + `<fonts count="6"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF15803D"/><name val="Calibri"/></font><font><u/><sz val="11"/><color rgb="FF1D4ED8"/><name val="Calibri"/></font><font><b/><sz val="16"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF1D4ED8"/><name val="Calibri"/></font></fonts>`
+    + `<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDBEAFE"/><bgColor indexed="64"/></patternFill></fill></fills>`
+    + `<borders count="2"><border/><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders>`
+    + `<cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="14"><xf/>`
+    + format(0, 1, 'wrapText="1"') + format(0, 0, 'wrapText="1"') + format(164, 0) + format(165, 0) + format(166, 0) + format(0, 0) + format(164, 2) + format(0, 3) + format(0, 1) + format(164, 1)
+    + `<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="164" fontId="5" fillId="2" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf><xf numFmtId="0" fontId="5" fillId="2" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs></styleSheet>`;
+
+  const files = [
+    ["[Content_Types].xml", `${head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${type}worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${type}styles+xml"/></Types>`],
+    ["_rels/.rels", rels(`<Relationship Id="rId1" Type="${rel}officeDocument" Target="xl/workbook.xml"/>`)],
+    ["xl/workbook.xml", `${head}<workbook ${ns}><sheets><sheet name="${version === "customer" ? "Customer" : "Business"}" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ["xl/_rels/workbook.xml.rels", rels(`<Relationship Id="rId1" Type="${rel}worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}styles" Target="styles.xml"/>`)],
+    ["xl/styles.xml", styles],
+    ["xl/worksheets/sheet1.xml", sheet],
+  ];
+  if (links.length) files.push(["xl/worksheets/_rels/sheet1.xml.rels", rels(links.map(([, url], i) => `<Relationship Id="rId${i + 1}" Type="${rel}hyperlink" Target="${xml(url)}" TargetMode="External"/>`).join(""))]);
+  return zipStored(files);
+}
+
+function download(blob, filename) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+const today = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+
+/* The PDF is drawn page by page on a canvas and saved directly, with no print window.
+   Drawing it keeps every character (Chinese included) and the pictures. A4 landscape. */
+const PDF_W = 842, PDF_H = 595, PDF_SCALE = 2.5, MARGIN = 28, LINE = 11, PAD = 4;
+const PDF_FONT = "Helvetica, Arial, sans-serif";
+
+function wrapText(ctx, text, width) {
+  return String(text).split("\n").flatMap((paragraph) => {
+    const lines = [];
+    let line = "";
+    for (const word of paragraph.split(/(\s+)/)) {
+      if (ctx.measureText(line + word).width <= width) { line += word; continue; }
+      if (line.trim()) lines.push(line.trim());
+      line = "";
+      for (const ch of word.trimStart()) { // break a word that is wider than the column
+        if (line && ctx.measureText(line + ch).width > width) { lines.push(line); line = ch; }
+        else line += ch;
+      }
+    }
+    return [...lines, line.trim()];
+  });
+}
+
+const loadPicture = (src) => new Promise((resolve) => {
+  const img = new Image();
+  img.onload = () => resolve(img);
+  img.onerror = () => resolve(null);
+  img.src = src;
+});
+
+async function drawPdfPages(version, items, totals, images, customer) {
+  const columns = exportColumns(version);
+  // The business copy has too many columns for one page width, so it is two tables.
+  const tables = version === "customer" ? [columns] : [columns.filter((c) => c.part < 2), columns.filter((c) => c.part !== 1)];
+  const pictures = new Map();
+  for (const item of items) {
+    for (const column of columns.filter((c) => c.slot)) {
+      const key = item.row.id + ":" + column.slot;
+      if (images[key]) pictures.set(key, await loadPicture(images[key]));
+    }
+  }
+
+  const pages = [];
+  let ctx, y;
+  const newPage = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = PDF_W * PDF_SCALE;
+    canvas.height = PDF_H * PDF_SCALE;
+    ctx = canvas.getContext("2d");
+    ctx.scale(PDF_SCALE, PDF_SCALE);
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, PDF_W, PDF_H);
+    ctx.textBaseline = "top";
+    pages.push({ canvas, links: [] });
+    y = MARGIN;
+  };
+  const font = (bold, size = 8) => { ctx.font = `${bold ? "bold " : ""}${size}px ${PDF_FONT}`; };
+  const write = (text, x, top, color = "#000") => { ctx.fillStyle = color; ctx.fillText(text, x, top); };
+
+  // Lays out one row of cells; "header" repeats at the top of each new page.
+  const drawRow = (cells, widths, header) => {
+    const laid = cells.map((cell, i) => {
+      font(cell.bold);
+      const inner = widths[i] - PAD * 2;
+      if (cell.picture) {
+        const scale = Math.min(inner / cell.picture.width, 62 / cell.picture.height);
+        return { ...cell, lines: [], w: cell.picture.width * scale, h: cell.picture.height * scale };
+      }
+      const lines = wrapText(ctx, cell.text, inner);
+      return { ...cell, lines, h: lines.length * LINE };
+    });
+    const height = Math.max(...laid.map((c) => c.h)) + PAD * 2;
+    if (header && y + height > PDF_H - MARGIN) { newPage(); drawRow(header.cells, widths); }
+    let x = MARGIN;
+    laid.forEach((cell, i) => {
+      if (cell.fill) { ctx.fillStyle = cell.fill; ctx.fillRect(x, y, widths[i], height); }
+      ctx.strokeStyle = "#999";
+      ctx.lineWidth = 0.5;
+      ctx.strokeRect(x, y, widths[i], height);
+      font(cell.bold);
+      if (cell.picture) ctx.drawImage(cell.picture, x + PAD, y + PAD, cell.w, cell.h);
+      cell.lines.forEach((line, n) => write(line, x + PAD, y + PAD + n * LINE, cell.color));
+      if (cell.link) pages.at(-1).links.push({ url: cell.link, x, y, w: widths[i], h: height });
+      x += widths[i];
+    });
+    y += height;
+  };
+
+  newPage();
+  font(true, 16);
+  write(exportHeading(customer), MARGIN, y);
+  font(false, 9);
+  write(exportSubheading(version, customer), MARGIN, y + 20);
+  y += 38;
+
+  for (const list of tables) {
+    const units = list.reduce((sum, c) => sum + (c.slot ? 14 : c.width), 0);
+    const widths = list.map((c) => ((PDF_W - MARGIN * 2) * (c.slot ? 14 : c.width)) / units);
+    const header = { cells: list.map((c) => ({ text: c.title, bold: true })) };
+    if (y > PDF_H - MARGIN - 110) newPage();
+    drawRow(header.cells, widths);
+    for (const item of items) {
+      drawRow(list.map((column) => {
+        if (column.slot) {
+          const picture = pictures.get(item.row.id + ":" + column.slot);
+          return picture ? { picture } : { text: "—" };
+        }
+        const cell = asCell(column.cell(item));
+        if (cell.link) return { text: "Open link", color: "#1d4ed8", link: cell.link };
+        if (cell.chosen) return { text: cellText(cell), bold: true, color: "#1d4ed8", fill: "#dbeafe" };
+        return { text: cellText(cell), ...(cell.style === "price" ? { bold: true, color: "#15803d" } : {}) };
+      }), widths, header);
+    }
+    y += 10;
+  }
+  if (totals) {
+    if (y + totals.length * (LINE + PAD * 2) > PDF_H - MARGIN) newPage();
+    totals.forEach(([label, value], t) => {
+      const last = t === totals.length - 1 ? { fill: "#dbeafe", color: "#1d4ed8" } : {};
+      drawRow([{ text: label, bold: true, ...last }, { text: tzs(value), bold: t === totals.length - 1, ...last }], [110, 100]);
+    });
+  }
+  return pages;
+}
+
+// Wraps the drawn pages into a PDF file, with the buying links still clickable.
+function pdfFile(pages) {
+  const bytes = new TextEncoder();
+  const objects = []; // object number = position + 1
+  const add = (...body) => objects.push(body);
+  add("<< /Type /Catalog /Pages 2 0 R >>");
+  add(""); // the page list, filled in below
+  const kids = pages.map(({ canvas, links }) => {
+    const jpeg = Uint8Array.from(atob(canvas.toDataURL("image/jpeg", 0.92).split(",")[1]), (c) => c.charCodeAt(0));
+    const image = add(`<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`, jpeg, "\nendstream");
+    const draw = `q ${PDF_W} 0 0 ${PDF_H} 0 0 cm /P Do Q`;
+    const content = add(`<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
+    const annots = links.map(({ url, x, y, w, h }) => {
+      const address = new URL(url).href.replace(/[\\()]/g, "\\$&");
+      return add(`<< /Type /Annot /Subtype /Link /Rect [${x} ${PDF_H - y - h} ${x + w} ${PDF_H - y}] /Border [0 0 0] /A << /S /URI /URI (${address}) >> >>`);
+    });
+    return add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PDF_W} ${PDF_H}] /Resources << /XObject << /P ${image} 0 R >> >> /Contents ${content} 0 R /Annots [${annots.map((a) => a + " 0 R").join(" ")}] >>`);
+  });
+  objects[1] = [`<< /Type /Pages /Count ${kids.length} /Kids [${kids.map((k) => k + " 0 R").join(" ")}] >>`];
+
+  const parts = [bytes.encode("%PDF-1.4\n")];
+  let length = parts[0].length;
+  const push = (piece) => { const data = typeof piece === "string" ? bytes.encode(piece) : piece; parts.push(data); length += data.length; };
+  const offsets = objects.map((body, i) => {
+    const at = length;
+    [`${i + 1} 0 obj\n`, ...body, "\nendobj\n"].forEach(push);
+    return at;
+  });
+  const table = length;
+  push(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => String(o).padStart(10, "0") + " 00000 n \n").join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF`);
+  return new Blob(parts, { type: "application/pdf" });
+}
+
+function ExportPanel({ items, totals, images, ready, vatPercent, customer }) {
+  const [status, setStatus] = useState("");
+
+  const pdf = async (version) => {
+    setStatus("Making the PDF…");
+    try {
+      const pages = await drawPdfPages(version, items, version === "business" ? totals : [["Total cost", totals.at(-1)[1]]], images, customer);
+      download(pdfFile(pages), exportName(customer, version, "pdf"));
+      setStatus(`PDF (${version} copy) downloaded`);
+    } catch { setStatus("The PDF could not be made in this browser."); }
+  };
+
+  const excel = (version) => {
+    try {
+      download(buildXlsx(version, items, version === "business" ? totals : null, vatPercent, customer), exportName(customer, version, "xlsx"));
+      setStatus(`Excel file (${version} copy) downloaded`);
+    } catch { setStatus("The file could not be made in this browser."); }
+  };
+
+  const group = (version, title, note, enabled) => html`
+    <div className="mt-3">
+      <h3 className="text-sm font-semibold">${title}</h3>
+      <p className="text-xs text-gray-600">${note}</p>
+      <div className="mt-1 grid grid-cols-2 gap-2">
+        <button type="button" aria-label=${title + " as PDF"} className=${BTN_PLAIN} disabled=${!enabled} onClick=${() => pdf(version)}>PDF</button>
+        <button type="button" aria-label=${title + " as Excel"} className=${BTN_PLAIN} disabled=${!enabled} onClick=${() => excel(version)}>Excel / Sheets</button>
+      </div>
+    </div>`;
+
+  return html`
+    <section aria-label="Export" className="glass mt-4 max-w-md rounded-2xl p-4 sm:p-5">
+      <h2 className="font-semibold">Export the order</h2>
+      ${group("customer", "Customer copy", "Item, customer prices and air and sea totals.", ready)}
+      ${!ready && items.length > 0 && html`<p className="mt-1 text-xs font-semibold text-red-700">Finish every row's details and profit to unlock the customer copy.</p>`}
+      ${group("business", "Business copy", "Everything, including costs and profit. Keep it private.", items.length > 0)}
+      <p className="mt-2 text-xs text-gray-600">Files save to your Downloads folder. For Google Sheets, upload the Excel file to Google Drive and open it.</p>
+      <p role="status" className="mt-1 text-sm font-semibold text-green-800">${status}</p>
+    </section>`;
+}
+
+/* ========== 8. RATES & ADMIN DRAWER ==========
+   The PIN prevents accidental edits. It is not real security: the page runs
+   entirely in the browser, so a technical person could get around it. */
+function PinForm({ title, text, button, onSubmit }) {
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    const problem = /^\d{4,8}$/.test(pin) ? await onSubmit(pin) : "Use 4 to 8 digits.";
+    setBusy(false);
+    if (problem) { setError(problem); setPin(""); }
+  };
+  return html`
+    <form onSubmit=${submit} className="grid gap-3">
+      <h3 className="text-lg font-semibold">${title}</h3>
+      <p className="text-sm text-green-950/80">${text}</p>
+      <input aria-label="Admin PIN" className=${INPUT} type="password" inputMode="numeric" autoComplete="off" maxLength="8" autoFocus
+        value=${pin} onChange=${(e) => { setPin(e.target.value.replace(/\D/g, "")); setError(""); }} />
+      ${error && html`<p role="alert" className="text-sm font-semibold text-red-700">${error}</p>`}
+      <button className=${BTN_GREEN} disabled=${busy}>${busy ? "Checking…" : button}</button>
+    </form>`;
+}
+
+function RatesForm({ rates, onSave, onChangePin }) {
+  const [draft, setDraft] = useState(() =>
+    Object.fromEntries(RATE_FIELDS.map((f) => [f.key, rates[f.key] ? String(rates[f.key]) : ""])));
+  const [message, setMessage] = useState(null);
+  const submit = async (e) => {
+    e.preventDefault();
+    const next = Object.fromEntries(RATE_FIELDS.map((f) => [f.key, toNumber(draft[f.key])]));
+    const bad = RATE_FIELDS.find((f) => !positive(next[f.key]));
+    if (bad) return setMessage({ bad: true, text: `Enter a number above 0 for "${bad.label}".` });
+    setMessage({ text: "Saving…" });
+    setMessage(await onSave(next));
+  };
+  return html`
+    <form onSubmit=${submit} className="grid gap-4">
+      ${RATE_FIELDS.map((f) => html`
+        <${NumberField} key=${f.key} label=${f.label} unit=${f.unit} value=${draft[f.key]} placeholder="Not set"
+          onChange=${(v) => { setMessage(null); setDraft((d) => ({ ...d, [f.key]: v })); }} />`)}
+      ${message && html`<p role="status" className=${"text-sm font-semibold " + (message.bad ? "text-red-700" : "text-green-800")}>${message.text}</p>`}
+      <button className=${BTN_GREEN}>Save rates</button>
+      ${onChangePin
+        ? html`<button type="button" className=${BTN_PLAIN} onClick=${onChangePin}>Change PIN</button>`
+        : html`<p className="text-sm text-green-950/80">These rates are shared with everyone who has the link. To change the PIN, edit ADMIN_PIN in Netlify and deploy again.</p>`}
+    </form>`;
+}
+
+function AdminDrawer({ rates, server, onRetry, onSave, onCheckPin, onClose }) {
+  const ref = useRef(null);
+  // Opening the drawer always starts locked (or at "create" on first use).
+  const [chosen, setView] = useState(null);
+  const pin = useRef("");
+  const online = server === "online";
+  const ready = online || server === "local";
+  const view = !ready ? server : chosen ?? (online || load(KEYS.pin, null) ? "locked" : "create");
+  useEffect(() => { ref.current.showModal(); }, []);
+
+  const savePin = (value) => { save(KEYS.pin, value); setView("rates"); };
+  const unlock = async (value) => {
+    if (online) {
+      const problem = await onCheckPin(value);
+      if (problem) return problem;
+      pin.current = value;
+    } else if (value !== load(KEYS.pin, null)) return "That PIN is not correct.";
+    setView("rates");
+  };
+
+  return html`
+    <dialog ref=${ref} onClose=${onClose} aria-label="Rates and admin"
+      className="drawer overflow-y-auto border-l border-green-900/25 bg-[#fbfdf4] p-5 text-green-950"
+      onClick=${(e) => { if (e.target === ref.current && e.clientX < ref.current.getBoundingClientRect().left) ref.current.close(); }}>
+      <div className="mb-5 flex items-center justify-between">
+        <h2 className="text-xl font-bold">Rates & Admin</h2>
+        <button type="button" className=${BTN_PLAIN} onClick=${() => ref.current.close()}>Close</button>
+      </div>
+      ${view === "loading" && html`<p role="status">Connecting to the online rates…</p>`}
+      ${view === "unreachable" && html`
+        <div className="grid gap-3">
+          <p role="alert" className="text-sm font-semibold text-red-700">The online rates cannot be reached. Check your internet connection and try again.</p>
+          <button type="button" className=${BTN_GREEN} onClick=${onRetry}>Try again</button>
+        </div>`}
+      ${view === "create" && html`<${PinForm} key="create" title="Create an admin PIN" button="Create PIN"
+        text="You will need this PIN each time you open the rates on this device." onSubmit=${savePin} />`}
+      ${view === "locked" && html`<${PinForm} key="locked" title="Enter the admin PIN" button="Unlock"
+        text=${online ? "Enter the admin PIN you set in Netlify." : "Only admins can change rates."} onSubmit=${unlock} />`}
+      ${view === "change" && html`<${PinForm} key="change" title="Choose a new PIN" button="Save new PIN"
+        text="This replaces the current PIN on this device." onSubmit=${savePin} />`}
+      ${view === "rates" && html`<${RatesForm} rates=${rates} onSave=${(next) => onSave(next, pin.current)}
+        onChangePin=${online ? null : () => setView("change")} />`}
+    </dialog>`;
+}
+
+/* ========== 9. APP ========== */
+// Talks to netlify/functions/rates.mjs. Status 404 means there is no helper (a plain file or local copy).
+async function callRates(method, pin, rates) {
+  if (!location.protocol.startsWith("http")) return { status: 404, data: null };
+  try {
+    const response = await fetch("/.netlify/functions/rates", {
+      method, cache: "no-store",
+      headers: { ...(pin && { "x-admin-pin": pin }), ...(rates && { "content-type": "application/json" }) },
+      body: rates ? JSON.stringify(rates) : undefined,
+    });
+    const isJson = (response.headers.get("content-type") ?? "").includes("application/json");
+    return { status: response.status, data: isJson ? await response.json() : null };
+  } catch {
+    return { status: 0, data: null };
+  }
+}
+
+function App() {
+  const [rates, setRates] = useState(() => load(KEYS.rates, DEFAULT_RATES));
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [page, setPage] = useState(() => location.hash.slice(1));
+  const platform = PLATFORMS.find((p) => p.id === page);
+  const navigate = (id) => {
+    setPage(id);
+    try { history.pushState(null, "", "#" + id); } catch {}
+    window.scrollTo(0, 0);
+  };
+
+  // Browser Back and Forward
+  useEffect(() => {
+    const sync = () => { setPage(location.hash.slice(1)); window.scrollTo(0, 0); };
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+
+  // Keep other open tabs on the current rates.
+  useEffect(() => {
+    const sync = (e) => { if (e.key === KEYS.rates || e.key === null) setRates(load(KEYS.rates, DEFAULT_RATES)); };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+
+  // Shared rates: when hosted with the Netlify helper, the online copy wins.
+  const [server, setServer] = useState("loading");
+  const useRates = (next) => { setRates(next); return save(KEYS.rates, next); };
+  const refresh = async () => {
+    const { status, data } = await callRates("GET");
+    if (status === 200 && data && "rates" in data) {
+      if (data.rates) useRates({ ...DEFAULT_RATES, ...data.rates });
+      setServer("online");
+    } else setServer((now) => (now === "online" ? now : status === 404 ? "local" : "unreachable"));
+  };
+  useEffect(() => {
+    refresh();
+    const again = () => { if (document.visibilityState === "visible") refresh(); };
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
+  }, []);
+
+  const checkPin = async (pin) => {
+    const { status, data } = await callRates("POST", pin);
+    return status === 200 ? null : data?.error ?? "Could not check the PIN. Try again.";
+  };
+  const saveRates = async (next, pin) => {
+    if (server !== "online") {
+      return useRates(next)
+        ? { text: "Rates saved on this device only." }
+        : { bad: true, text: "This browser blocked saving. The rates will be lost when the page closes." };
+    }
+    const { status, data } = await callRates("PUT", pin, next);
+    if (status !== 200 || !data?.rates) return { bad: true, text: data?.error ?? "Not saved. Check your internet connection and try again." };
+    useRates({ ...DEFAULT_RATES, ...data.rates });
+    return { text: "Saved online. Everyone with the link gets these rates when they open or refresh the page." };
+  };
+
+  return html`
+    <div className=${"mx-auto px-4 py-4 sm:py-6 " + (page === "large" ? "max-w-[120rem]" : "max-w-5xl")}>
+      <${Header} platform=${platform} onNavigate=${navigate} onOpenAdmin=${() => setAdminOpen(true)} />
+      <main>${page === "large" ? html`<${LargeOrder} rates=${rates} />` : platform ? html`<${Calculator} key=${platform.id} platformId=${platform.id} rates=${rates} />` : html`<${Home} onNavigate=${navigate} />`}</main>
+      ${adminOpen && html`<${AdminDrawer} rates=${rates} server=${server} onRetry=${refresh} onCheckPin=${checkPin} onSave=${saveRates} onClose=${() => setAdminOpen(false)} />`}
+    </div>`;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(html`<${App} />`);
+</script>
+</body>
+</html>
